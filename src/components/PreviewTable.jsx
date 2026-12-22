@@ -65,6 +65,25 @@ const TagPicks = ({ title, list, onPick }) => list.length === 0 ? null : (
     <div className="flex flex-wrap gap-1">{list.map((t) => <button type="button" key={t} className="tag-chip" style={tagStyle(t)} onClick={() => onPick(t)}>{t}</button>)}</div>
   </div>
 )
+// highlight tags (hovered or picked) inside a Version Name. If the matches would be cut off by the column width,
+// the text is shortened to the matches with "…" between them, e.g. See-5…Meta…VERTEX_5_110
+const tagMark = (val, tags, width) => {
+  const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp([...tags].sort((x, y) => y.length - x.length).map(esc).join('|'), 'gi')
+  const hits = [...val.matchAll(re)].filter((m) => m[0])
+  if (!hits.length) return val
+  const fit = Math.max(8, Math.floor((width - 24) / 7.6)) // roughly how many characters fit
+  const last = hits[hits.length - 1]
+  if (last.index + last[0].length <= fit) return markText(val, re)
+  let out = '', at = 0
+  for (const m of hits) {
+    const gap = val.slice(at, m.index)
+    out += gap.length <= 3 ? gap : '…'
+    out += m[0]
+    at = m.index + m[0].length
+  }
+  return markText(out, re)
+}
 // tags on one row: chips with ×, and a "+" that opens a small box to type a new tag or pick an existing one
 // tags of one family get neighbouring colours: See-1, See-2, See-3 … share a hue and step along it.
 // family = the first word (See, VERTEX, Do), or "size" for 1440x1800-style tags
@@ -75,7 +94,7 @@ const tagStyle = (t) => {
   const step = parseInt((String(t).match(/\d+/) ?? ['0'])[0], 10) % 6 // See-1 → +22°, See-2 → +44° …
   return { '--h': (h * 47 + step * 22) % 360 }
 }
-function TagCell({ tags, all, onChange }) {
+function TagCell({ tags, all, onChange, onHover }) {
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
   const add = (t) => { t = t.trim(); if (t && !tags.some((x) => x.toLowerCase() === t.toLowerCase())) onChange([...tags, t]); setText('') }
@@ -84,7 +103,7 @@ function TagCell({ tags, all, onChange }) {
   return (
     <div className="tag-cell" onMouseDown={(e) => e.stopPropagation()}>
       {tags.map((t) => (
-        <span key={t} className="tag-chip" style={tagStyle(t)}>
+        <span key={t} className="tag-chip" style={tagStyle(t)} onMouseEnter={() => onHover?.(t)} onMouseLeave={() => onHover?.(null)}>
           {t}
           <Popover>
             <PopoverTrigger asChild><button type="button" aria-label={`Remove tag ${t}`}>×</button></PopoverTrigger>
@@ -144,7 +163,7 @@ function SuggestDialog({ ideas, onSave }) {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => close(false)}>Cancel</Button>
-            <Button disabled={pick.size === 0} onClick={() => { ideas.filter((x) => pick.has(x.value)).forEach(onSave); close(false) }}>Save {pick.size || ''} {pick.size === 1 ? 'tag' : 'tags'}</Button>
+            <Button disabled={pick.size === 0} onClick={() => { onSave(ideas.filter((x) => pick.has(x.value))); close(false) }}>Save {pick.size || ''} {pick.size === 1 ? 'tag' : 'tags'}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -183,10 +202,12 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
   const [hideEmpty, setHideEmpty] = useState(true)
   const [valFilter, setValFilter] = useState({}) // { column: Set of allowed values }
   const [tagQ, setTagQ] = useState('')
+  const [hoverTag, setHoverTag] = useState(null) // hovering a tag highlights the same text in the Version Name column
   // the per-row Tags column is optional: tags work as filters in the bar above the table, and "Tag selected" tags many rows at once
   const [tagCol, setTagColState] = useState(() => { try { return localStorage.getItem('feed-automation-tag-col') === '1' } catch { return false } })
   const setTagCol = (v) => { setTagColState(v); try { localStorage.setItem('feed-automation-tag-col', v ? '1' : '0') } catch { /* private mode */ } }
   const [tagSel, setTagSel] = useState(() => new Set()) // tags toggled on in the quick-filter bar
+  const markTags = new Set([...tagSel, ...(hoverTag ? [hoverTag] : [])]) // these get highlighted in the Version Name column
   useEffect(() => { setQ(''); setColFilter({}); setValFilter({}); setTagQ(''); setTagSel(new Set()) }, [sheet.name])
   const allTags = [...new Set(Object.values(tags).flat())].sort((a, b) => a.localeCompare(b))
   const tagRe = fuzzyRe(tagQ)
@@ -235,7 +256,12 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
       .sort((a, b) => (isRun(a.value) ? (starts.has(a.value) ? 1 : 2) : 0) - (isRun(b.value) ? (starts.has(b.value) ? 1 : 2) : 0))
       .slice(0, 100)
   }, [rows, ids, suggestCols, sheet])
-  const saveSuggestion = (x) => x.rowIds.forEach((id) => { const cur = tags[id] ?? []; if (!cur.includes(x.value)) onTags?.(id, [...cur, x.value]) })
+  // several suggestions can land on the same row, so build each row's full list first and write it once
+  const saveSuggestions = (list) => {
+    const next = new Map()
+    for (const x of list) for (const id of x.rowIds) { const cur = next.get(id) ?? tags[id] ?? []; if (!cur.includes(x.value)) next.set(id, [...cur, x.value]) }
+    next.forEach((tagList, id) => onTags?.(id, tagList))
+  }
   const ideas = suggestions.filter((x) => !allTags.some((t) => t.toLowerCase() === x.value.toLowerCase()))
   const distinctOf = (k) => { const m = new Map(); for (const r of rows) m.set(r[k] ?? '', (m.get(r[k] ?? '') ?? 0) + 1); return m }
 
@@ -447,6 +473,7 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
             return (
               <span key={t} className="tag-pickwrap">
                 <button type="button" className={`tag-chip tag-pick ${on ? 'on' : ''}`} style={tagStyle(t)} aria-pressed={on}
+                  onMouseEnter={() => setHoverTag(t)} onMouseLeave={() => setHoverTag(null)} onFocus={() => setHoverTag(t)} onBlur={() => setHoverTag(null)}
                   title={on ? 'Click to stop filtering by this tag' : 'Show only rows with this tag (pick several to see rows that have all of them)'}
                   onClick={() => setTagSel((c) => { const x = new Set(c); x.has(t) ? x.delete(t) : x.add(t); return x })}>
                   {t}
@@ -466,7 +493,7 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
           {(tagSel.size > 0 || tagQ) && (
             <button type="button" className="tag-clear" onClick={() => { setTagSel(new Set()); setTagQ('') }} title="Stop filtering by tags and show all rows again">Clear tag filter</button>
           )}
-          {ideas.length > 0 && <><span className="tag-bar-sep" /><SuggestDialog ideas={ideas} onSave={saveSuggestion} /></>}
+          {ideas.length > 0 && <><span className="tag-bar-sep" /><SuggestDialog ideas={ideas} onSave={saveSuggestions} /></>}
           <span className="ml-auto flex items-center gap-4">
           {picked.length > 0 && (<div className="sel-group" aria-label="Actions for ticked rows">
             <BulkTag count={picked.length} all={allTags}
@@ -595,10 +622,10 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
                           onChange={(e) => setEditing({ ...editing, value: e.target.value })}
                           onBlur={() => commit(val)}
                           onKeyDown={(e) => { if (e.key === 'Enter') commit(val); else if (e.key === 'Escape') setEditing(null) }} />
-                      ) : detectLang(val, c.name) ? <><span className="css-tag" title="Contains code · double-click to open the code editor">{detectLang(val, c.name).toUpperCase()}</span><code className="css-inline">{val}</code></> : markText(val, cellRe(c.name))}
+                      ) : detectLang(val, c.name) ? <><span className="css-tag" title="Contains code · double-click to open the code editor">{detectLang(val, c.name).toUpperCase()}</span><code className="css-inline">{val}</code></> : (c.name === 'Version Name' && markTags.size ? tagMark(val, markTags, w(c.name)) : markText(val, cellRe(c.name)))}
                     </td>
                   ) })}
-                  {tagCol && <td className="tags-col"><TagCell tags={tags[ids[i]] ?? []} all={allTags} onChange={(list) => onTags?.(ids[i], list)} /></td>}
+                  {tagCol && <td className="tags-col"><TagCell tags={tags[ids[i]] ?? []} all={allTags} onChange={(list) => onTags?.(ids[i], list)} onHover={setHoverTag} /></td>}
                   <td className="act">
                     {pending?.kind === 'row' && pending.repIds[0] === ids[i] ? (
                       <Button variant="ghost" size="icon-sm" className="del bg-destructive text-white hover:bg-destructive/90 hover:text-white" title="Undo the delete" aria-label={`Undo delete row ${i + 1}`} onClick={undoDelete}>
