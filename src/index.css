@@ -1108,3 +1108,17 @@ th.act { z-index: 4; }
 .tag-idea { border-style: dashed; border-color: var(--border-default); color: var(--muted-foreground, #6b7280); background: transparent; cursor: pointer; }
 .tag-idea:hover { color: var(--blue); border-color: var(--blue); }
 .tag-bar-sep { align-self: stretch; margin: 2px 4px; border-left: 1px solid var(--border-default); }
+.tag-pickwrap { position: relative; display: inline-flex; align-items: center; }
+.tag-x { position: absolute; right: -5px; top: -6px; width: 15px; height: 15px; border-radius: 999px; background: var(--bg-panel); border: 1px solid var(--border-default); font-size: 11px; line-height: 1; color: var(--muted-foreground, #6b7280); display: none; place-items: center; cursor: pointer; }
+.tag-pickwrap:hover .tag-x, .tag-x[data-state='open'] { display: grid; }
+.tag-x:hover { color: #dc2626; border-color: #dc2626; }
+
+/* frozen header cells (checkbox, #, pinned columns) use the same white as the other headers */
+.table-wrap thead th.frz, .table-wrap thead th.chk, .table-wrap thead th.rn { background: var(--bg-surface); }
+.table-wrap thead tr.filter-row th.frz { background: var(--bg-panel); }
+.table-wrap thead th.loc-col.frz { background: color-mix(in srgb, #f59e0b 20%, var(--bg-surface)); }
+.tag-toggle { cursor: pointer; padding: 2px 10px; font-size: 12.5px; opacity: .7; transition: opacity .12s, box-shadow .12s; }
+.tag-toggle:hover { opacity: 1; }
+.tag-toggle.on { opacity: 1; box-shadow: 0 0 0 2px currentColor; font-weight: 700; }
+.tag-clear { font-size: 12px; font-weight: 600; color: var(--blue); padding: 0 6px; cursor: pointer; }
+.tag-clear:hover { text-decoration: underline; }
