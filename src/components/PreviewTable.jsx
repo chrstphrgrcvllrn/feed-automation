@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import ValueFilter from './ValueFilter.jsx'
 import AppendMenu from './AppendMenu.jsx'
 import CodeEditor from './CodeEditor.jsx'
@@ -65,8 +66,15 @@ const TagPicks = ({ title, list, onPick }) => list.length === 0 ? null : (
   </div>
 )
 // tags on one row: chips with ×, and a "+" that opens a small box to type a new tag or pick an existing one
-const TAG_HUES = [217, 262, 152, 28, 340, 190]
-const tagStyle = (t) => { let h = 0; for (const ch of t) h = (h * 31 + ch.charCodeAt(0)) >>> 0; const hue = TAG_HUES[h % TAG_HUES.length]; return { background: `hsl(${hue} 80% 55% / .14)`, color: `hsl(${hue} 55% 38%)`, borderColor: `hsl(${hue} 70% 50% / .35)` } }
+// tags of one family get neighbouring colours: See-1, See-2, See-3 … share a hue and step along it.
+// family = the first word (See, VERTEX, Do), or "size" for 1440x1800-style tags
+const tagStyle = (t) => {
+  const parts = String(t).split(/[\s_-]+/)
+  const family = /^\d+x\d+$/i.test(t) ? 'size' : (parts.find((p) => /[A-Za-z]/.test(p)) ?? t).replace(/\d+/g, '').toLowerCase()
+  let h = 7; for (const ch of family) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+  const step = parseInt((String(t).match(/\d+/) ?? ['0'])[0], 10) % 6 // See-1 → +22°, See-2 → +44° …
+  return { '--h': (h * 47 + step * 22) % 360 }
+}
 function TagCell({ tags, all, onChange }) {
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
@@ -153,7 +161,7 @@ function BulkTag({ count, all, onAdd, onClear }) {
   const options = all.filter(match)
   return (
     <Popover open={open} onOpenChange={(o) => { setOpen(o); if (!o) setText('') }}>
-      <PopoverTrigger asChild><Button variant="outline" size="sm" title="Add one tag to all ticked rows">Tag selected ({count})</Button></PopoverTrigger>
+      <PopoverTrigger asChild><Button variant="outline" size="sm" className="h-6 rounded-full px-2.5 text-xs" title="Add one tag to all ticked rows">Create tag on selected ({count})</Button></PopoverTrigger>
       <PopoverContent align="start" className="w-56 p-2">
         <Input autoFocus value={text} placeholder={`Tag ${count} rows — type, press Enter`} className="h-8 text-sm" aria-label="Tag for selected rows"
           onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); go(text) } }} />
@@ -164,7 +172,7 @@ function BulkTag({ count, all, onAdd, onClear }) {
   )
 }
 
-export default function PreviewTable({ sheet, rows, ids, generated, deletedCount, onDelete, onRestore, widths = {}, onWidth, frozen = [], onFreeze, appends = [], onAppend, onRemoveAppend, edited = {}, onEdit, onResetEdits, localeName = '', localCols = [], flags = {}, tags = {}, onTags, ownEdits, inheritedDeleted = 0 }) {
+export default function PreviewTable({ sheet, rows, ids, generated, deletedCount, onDelete, onRestore, widths = {}, onWidth, frozen = [], onFreeze, appends = [], onAppend, onRemoveAppend, edited = {}, onEdit, onResetEdits, localeName = '', localCols = [], flags = {}, tags = {}, onTags, footSlot, ownEdits, inheritedDeleted = 0 }) {
   const w = (name) => widths[name] ?? Math.min(480, Math.max(DEFAULT_W, headerW(name)))
   const [sel, setSel] = useState(() => new Set())
   const last = useRef(null)
@@ -421,26 +429,65 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
             <Input type="text" className="h-8 w-[330px] pl-8 pr-8" value={q} placeholder="Search all columns" aria-label="Search all columns" onChange={(e) => setQ(e.target.value)} />
             {q && <Button variant="ghost" size="icon-sm" className="absolute right-0.5 top-1/2 size-6 -translate-y-1/2" aria-label="Clear search" onClick={() => setQ('')}><X /></Button>}
           </div>
-          <strong>{sheet.name}</strong>{' '}
-          <span className="muted">
-            {filtering ? `${view.length} of ${rows.length} rows` : `${rows.length} rows`}
-            {hasKey && ' · '}
-            {hasKey && (
-              <Button variant="ghost" size="xs" className="h-auto rounded-full bg-ok-bg px-2.5 py-0.5 text-[13px] font-semibold text-ok hover:bg-ok-bg hover:text-ok hover:brightness-95" title="List the unique versions" onClick={() => setListOpen(true)}>
-                {filtering ? groups.size : uniqueTotal} unique {(filtering ? groups.size : uniqueTotal) === 1 ? 'version' : 'versions'}
-              </Button>
-            )}
-          </span>
-          {!generated && <span className="note">Unchanged from the feed template.</span>}
-          {deletedCount > 0 && <span className="note" title={inheritedDeleted ? 'Rows deleted on EN stay deleted here (turn off “Inherit from EN” in the localization settings to change that)' : undefined}>{deletedCount} deleted from the export{inheritedDeleted > 0 && ` (${inheritedDeleted} from EN)`}</span>}
-          {flagCount > 0 && <span className="note untr-note" title="Localized cells that are blank or identical to EN">{flagCount} untranslated</span>}
         </div>
         <div className="header-actions">
           {shown.length > LIMIT && <span className="muted">Showing first {LIMIT}</span>}
+          {(q || tagQ || tagSel.size > 0 || active.length > 0 || valActive.length > 0) && (
+            <Button variant="outline" size="sm" onClick={() => { setQ(''); setColFilter({}); setValFilter({}); setTagQ(''); setTagSel(new Set()) }}>Reset filters</Button>
+          )}
+          {deletedCount - inheritedDeleted > 0 && <Button variant="outline" size="sm" onClick={onRestore}>Restore deleted</Button>}
+        </div>
+      </div>
+      {(
+        <div className="tag-bar" aria-label="Quick tag filter">
+          {(allTags.length > 0 || ideas.length > 0) && <span className="text-xs font-semibold text-muted-foreground">Tags</span>}
+          {allTags.map((t) => {
+            const on = tagSel.has(t)
+            const withTag = Object.keys(tags).filter((id) => tags[id].includes(t))
+            return (
+              <span key={t} className="tag-pickwrap">
+                <button type="button" className={`tag-chip tag-pick ${on ? 'on' : ''}`} style={tagStyle(t)} aria-pressed={on}
+                  title={on ? 'Click to stop filtering by this tag' : 'Show only rows with this tag (pick several to see rows that have all of them)'}
+                  onClick={() => setTagSel((c) => { const x = new Set(c); x.has(t) ? x.delete(t) : x.add(t); return x })}>
+                  {t}
+                </button>
+                <Popover>
+                  <PopoverTrigger asChild><button type="button" className="tag-x" aria-label={`Delete tag ${t}`} title={`Delete “${t}” from all rows`}>×</button></PopoverTrigger>
+                  <PopoverContent align="start" className="w-60 p-3">
+                    <div className="text-sm">Are you sure you want to delete the tag <b>{t}</b>? It will be removed from {withTag.length} {withTag.length === 1 ? 'row' : 'rows'}.</div>
+                    <div className="mt-2 flex justify-end">
+                      <Button variant="destructive" size="sm" onClick={() => { withTag.forEach((id) => onTags?.(id, tags[id].filter((x) => x !== t))); setTagSel((c) => { const x = new Set(c); x.delete(t); return x }) }}>Delete tag</Button>
+                    </div>
+                  </PopoverContent>
+                </Popover>
+              </span>
+            )
+          })}
+          {(tagSel.size > 0 || tagQ) && (
+            <button type="button" className="tag-clear" onClick={() => { setTagSel(new Set()); setTagQ('') }} title="Stop filtering by tags and show all rows again">Clear tag filter</button>
+          )}
+          {ideas.length > 0 && <><span className="tag-bar-sep" /><SuggestDialog ideas={ideas} onSave={saveSuggestion} /></>}
+          <span className="ml-auto flex items-center gap-4">
+          {picked.length > 0 && (<div className="sel-group" aria-label="Actions for ticked rows">
+            <BulkTag count={picked.length} all={allTags}
+            onAdd={(t) => { t = t.trim(); if (t) picked.forEach((id) => { const cur = tags[id] ?? []; if (!cur.some((x) => x.toLowerCase() === t.toLowerCase())) onTags?.(id, [...cur, t]) }) }}
+            onClear={() => picked.forEach((id) => onTags?.(id, []))} />
+              <Button variant="outline" size="sm" className="h-6 rounded-full px-2.5 text-xs" onClick={() => setSel(new Set())}>Clear selection</Button>
+              {pending?.kind === 'sel' ? (
+                <Button variant="destructive" size="sm" className="h-6 rounded-full px-2.5 text-xs" onClick={undoDelete} title="Undo the delete">
+                  <CountdownRing key={pending.list.join()} size={14} />
+                  Undo delete ({pending.list.length})
+                </Button>
+              ) : (
+                <Button variant="destructive" size="sm" className="h-6 rounded-full px-2.5 text-xs" onClick={() => del(picked, 'sel')}>
+                  Delete selected ({picked.length})
+                </Button>
+              )}
+          </div>)}
           <div className="relative">
             <Popover open={moreOpen} onOpenChange={setMoreOpen}>
               <PopoverTrigger asChild>
-                <Button variant="outline" size="icon-sm" className="h-8 w-8" aria-label="More actions" title="More: Append / Override, Reset edits, empty columns, row density">
+                <Button variant="outline" size="icon-sm" className="h-6 w-6 rounded-full" aria-label="More actions" title="More: Append / Override, Reset edits, empty columns, row density">
                   <EllipsisHorizontalIcon className="size-4" />
                   {(appends.length > 0 || editCount > 0 || (emptyCols.size > 0 && !hideEmpty) || density !== 'list') && <span className="absolute -right-1 -top-1 size-2 rounded-full bg-[var(--blue)]" />}
                 </Button>
@@ -475,57 +522,7 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
             selected={{ count: membersOf(picked).length, ids: membersOf(picked) }}
             example={(col) => { const k = colIndex[col]; const r = rows[view[0]]; return r && k != null ? r[k] : null }} />
           </div>
-          {(q || tagQ || tagSel.size > 0 || active.length > 0 || valActive.length > 0) && (
-            <Button variant="outline" size="sm" onClick={() => { setQ(''); setColFilter({}); setValFilter({}); setTagQ(''); setTagSel(new Set()) }}>Reset filters</Button>
-          )}
-          {picked.length > 0 && (<>
-          <BulkTag count={picked.length} all={allTags}
-            onAdd={(t) => { t = t.trim(); if (t) picked.forEach((id) => { const cur = tags[id] ?? []; if (!cur.some((x) => x.toLowerCase() === t.toLowerCase())) onTags?.(id, [...cur, t]) }) }}
-            onClear={() => picked.forEach((id) => onTags?.(id, []))} />
-          <Button variant="outline" size="sm" onClick={() => setSel(new Set())}>Clear selection</Button>
-          {pending?.kind === 'sel' ? (
-            <Button variant="destructive" size="sm" onClick={undoDelete} title="Undo the delete">
-              <CountdownRing key={pending.list.join()} size={16} />
-              Undo delete ({pending.list.length})
-            </Button>
-          ) : (
-          <Button variant="destructive" size="sm" onClick={() => del(picked, 'sel')}>
-            Delete selected{picked.length ? ` (${picked.length})` : ''}
-          </Button>
-          )}
-          </>)}
-          {deletedCount - inheritedDeleted > 0 && <Button variant="outline" size="sm" onClick={onRestore}>Restore deleted</Button>}
-        </div>
-      </div>
-      {(allTags.length > 0 || ideas.length > 0) && (
-        <div className="tag-bar" aria-label="Quick tag filter">
-          <span className="text-xs font-semibold text-muted-foreground">Tags</span>
-          {allTags.map((t) => {
-            const on = tagSel.has(t)
-            const withTag = Object.keys(tags).filter((id) => tags[id].includes(t))
-            return (
-              <span key={t} className="tag-pickwrap">
-                <button type="button" className={`tag-chip tag-pick ${on ? 'on' : ''}`} style={tagStyle(t)} aria-pressed={on}
-                  title={on ? 'Click to stop filtering by this tag' : 'Show only rows with this tag (pick several to see rows that have all of them)'}
-                  onClick={() => setTagSel((c) => { const x = new Set(c); x.has(t) ? x.delete(t) : x.add(t); return x })}>
-                  {t}
-                </button>
-                <Popover>
-                  <PopoverTrigger asChild><button type="button" className="tag-x" aria-label={`Delete tag ${t}`} title={`Delete “${t}” from all rows`}>×</button></PopoverTrigger>
-                  <PopoverContent align="start" className="w-60 p-3">
-                    <div className="text-sm">Are you sure you want to delete the tag <b>{t}</b>? It will be removed from {withTag.length} {withTag.length === 1 ? 'row' : 'rows'}.</div>
-                    <div className="mt-2 flex justify-end">
-                      <Button variant="destructive" size="sm" onClick={() => { withTag.forEach((id) => onTags?.(id, tags[id].filter((x) => x !== t))); setTagSel((c) => { const x = new Set(c); x.delete(t); return x }) }}>Delete tag</Button>
-                    </div>
-                  </PopoverContent>
-                </Popover>
-              </span>
-            )
-          })}
-          {(tagSel.size > 0 || tagQ) && (
-            <button type="button" className="tag-clear" onClick={() => { setTagSel(new Set()); setTagQ('') }} title="Stop filtering by tags and show all rows again">Clear tag filter</button>
-          )}
-          {ideas.length > 0 && <><span className="tag-bar-sep" /><SuggestDialog ideas={ideas} onSave={saveSuggestion} /></>}
+          </span>
         </div>
       )}
       <div className={`table-wrap density-${density} ${dragging ? 'dragging' : ''}`} ref={wrapRef}>
@@ -623,6 +620,21 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
           </tbody>
         </table>
       </div>
+      {footSlot && createPortal(<div className="preview-foot">
+          <strong>{sheet.name}</strong>{' '}
+          <span className="muted">
+            {filtering ? `${view.length} of ${rows.length} rows` : `${rows.length} rows`}
+            {hasKey && ' · '}
+            {hasKey && (
+              <Button variant="ghost" size="xs" className="h-auto rounded-full bg-ok-bg px-2.5 py-0.5 text-[13px] font-semibold text-ok hover:bg-ok-bg hover:text-ok hover:brightness-95" title="List the unique versions" onClick={() => setListOpen(true)}>
+                {filtering ? groups.size : uniqueTotal} unique {(filtering ? groups.size : uniqueTotal) === 1 ? 'version' : 'versions'}
+              </Button>
+            )}
+          </span>
+          {!generated && <span className="note">Unchanged from the feed template.</span>}
+          {deletedCount > 0 && <span className="note" title={inheritedDeleted ? 'Rows deleted on EN stay deleted here (turn off “Inherit from EN” in the localization settings to change that)' : undefined}>{deletedCount} deleted from the export{inheritedDeleted > 0 && ` (${inheritedDeleted} from EN)`}</span>}
+          {flagCount > 0 && <span className="note untr-note" title="Localized cells that are blank or identical to EN">{flagCount} untranslated</span>}
+      </div>, footSlot)}
       {codeEdit && (
         <CodeEditor lang={codeEdit.lang} column={codeEdit.col} value={codeEdit.value}
           onCancel={() => setCodeEdit(null)}

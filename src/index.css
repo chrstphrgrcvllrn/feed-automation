@@ -1122,3 +1122,19 @@ th.act { z-index: 4; }
 .tag-toggle.on { opacity: 1; box-shadow: 0 0 0 2px currentColor; font-weight: 700; }
 .tag-clear { font-size: 12px; font-weight: 600; color: var(--blue); padding: 0 6px; cursor: pointer; }
 .tag-clear:hover { text-decoration: underline; }
+/* the actions for ticked rows sit together in one rounded box */
+.sel-group { display: flex; align-items: center; gap: 10px; padding: 4px 6px; border: 1px solid var(--border-default); border-radius: 999px; background: var(--bg-surface); }
+.tag-toggle.on, .tag-pick.on { box-shadow: 0 0 0 2px var(--tag-fg); }
+/* tag colour (pink) */
+:root { --tag-bg: #ffe0f0; --tag-fg: #d4006e; --tag-bd: #ff6ec7; }
+[data-theme='dark'] { --tag-bg: #3a0a27; --tag-fg: #ff4fb8; --tag-bd: #ff2fa5; }
+
+/* tag colours come from --h (set per tag); related tags get neighbouring hues. Active = solid fill of the same colour */
+.tag-chip { background: hsl(var(--h, 220) 85% 94%); color: hsl(var(--h, 220) 60% 30%); border-color: hsl(var(--h, 220) 55% 72%); }
+[data-theme='dark'] .tag-chip { background: hsl(var(--h, 220) 40% 18%); color: hsl(var(--h, 220) 85% 80%); border-color: hsl(var(--h, 220) 45% 38%); }
+.tag-toggle.on, .tag-pick.on { background: hsl(var(--h, 220) 70% 42%) !important; color: #fff !important; border-color: hsl(var(--h, 220) 70% 34%) !important; box-shadow: none; }
+[data-theme='dark'] .tag-toggle.on, [data-theme='dark'] .tag-pick.on { background: hsl(var(--h, 220) 65% 52%) !important; border-color: hsl(var(--h, 220) 70% 65%) !important; }
+
+/* the freeze (lock) icon is always visible on column headers, not only on hover */
+.table-wrap th .pin { opacity: 1; }
+.table-wrap th .pin:not(.on) { color: var(--text-tertiary); }

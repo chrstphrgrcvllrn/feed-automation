@@ -57,6 +57,7 @@ export default function App() {
   const [deleted, setDeleted] = useState({})
   const [colWidths, setColWidths] = useState({})
   const [frozenCols, setFrozenCols] = useState({})
+  const [footSlot, setFootSlot] = useState(null) // the Preview view puts its row count in the bottom bar
   const [tags, setTags] = useState({}) // { sheet: { rowId: [tag] } } — notes on preview rows, not exported
   const [labelPattern, setLabelPattern] = useState('')
   const [labelTarget, setLabelTarget] = useState('')
@@ -487,7 +488,7 @@ export default function App() {
                     generated={result?.report[sheet.name]?.generated} deletedCount={result?.report[sheet.name]?.deleted ?? 0}
                     onDelete={(list) => setDeleted((d) => ({ ...d, [sheet.name]: [...(d[sheet.name] ?? []), ...list] }))}
                     frozen={frozenCols[sheet.name] ?? []}
-                    tags={tags[sheet.name] ?? {}}
+                    tags={tags[sheet.name] ?? {}} footSlot={footSlot}
                     onTags={(id, list) => setTags((all) => { const cur = { ...(all[sheet.name] ?? {}) }; if (list.length) cur[id] = list; else delete cur[id]; return { ...all, [sheet.name]: cur } })}
                     // like Excel's "freeze panes": freezing a column also freezes every column to its left
                     onFreeze={(col) => setFrozenCols((all) => {
@@ -521,10 +522,12 @@ export default function App() {
                 </div>
 
                 <div className="actionbar">
-                  <span className="muted">
-                    {feed.sheets.filter((s) => result?.report[s.name]?.generated).length} of {feed.sheets.length} sheets populated ·{' '}
-                    {result?.report[feed.sheets[0].name]?.count ?? 0} rows on “{feed.sheets[0].name}”{uniqueVersions != null && ` (${uniqueVersions} unique versions)`}
-                  </span>
+                  {view === 'preview' ? <span className="foot-slot" ref={setFootSlot} /> : (
+                    <span className="muted">
+                      {feed.sheets.filter((s) => result?.report[s.name]?.generated).length} of {feed.sheets.length} sheets populated ·{' '}
+                      {result?.report[feed.sheets[0].name]?.count ?? 0} rows on “{feed.sheets[0].name}”{uniqueVersions != null && ` (${uniqueVersions} unique versions)`}
+                    </span>
+                  )}
                   <Button onClick={download} disabled={busy || !Object.values(mappings).some((m) => Object.values(m).some(isActive))}>
                     <Download /> {busy ? 'Building…' : 'Download feed (.xlsx)'}
                   </Button>
