@@ -9,12 +9,12 @@ import LocaleList from './components/LocaleList.jsx'
 import LocaleModal from './components/LocaleModal.jsx'
 import { joinRows } from './lib/locale.js'
 import LabelCheck from './components/LabelCheck.jsx'
+import HelpDialog from './components/HelpDialog.jsx'
 import PreviewTable from './components/PreviewTable.jsx'
-import { SunIcon as Sun, MoonIcon as Moon, ArrowDownTrayIcon as Download, ChevronDoubleLeftIcon as PanelLeftClose, ChevronDoubleRightIcon as PanelLeftOpen, Squares2X2Icon } from '@heroicons/react/24/outline'
+import { QuestionMarkCircleIcon as Help, SunIcon as Sun, MoonIcon as Moon, ArrowDownTrayIcon as Download, ChevronDoubleLeftIcon as PanelLeftClose, ChevronDoubleRightIcon as PanelLeftOpen, Squares2X2Icon } from '@heroicons/react/24/outline'
 import { Button } from '@/components/ui/button'
 import { toast } from 'sonner'
 import { Toaster } from '@/components/ui/sonner'
-import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -51,11 +51,13 @@ export default function App() {
   const [groupColumns, setGroupColumns] = useState([])
   const [rowModes, setRowModes] = useState({})
   const [active, setActive] = useState(null)
+  const [help, setHelp] = useState(false) // full help guide (sidebar button)
   const [view, setView] = useState('map')
   const [busy, setBusy] = useState(false)
   const [deleted, setDeleted] = useState({})
   const [colWidths, setColWidths] = useState({})
   const [frozenCols, setFrozenCols] = useState({})
+  const [tags, setTags] = useState({}) // { sheet: { rowId: [tag] } } — notes on preview rows, not exported
   const [labelPattern, setLabelPattern] = useState('')
   const [labelTarget, setLabelTarget] = useState('')
   const [ops, setOps] = useState({}) // ordered append / edit operations per sheet
@@ -104,6 +106,7 @@ export default function App() {
     setDeleted(d.deleted ?? {})
     setColWidths(d.colWidths ?? {})
     setFrozenCols(d.frozenCols ?? {})
+    setTags(d.tags ?? {})
     setLabelPattern(d.labelPattern ?? '')
     setLabelTarget(d.labelTarget ?? '')
     setLabelPicks(d.labelPicks ?? {})
@@ -120,7 +123,7 @@ export default function App() {
 
   const snapshot = () => ({
     feed: feed && feedBytes.current ? { name: feed.fileName, b64: toB64(feedBytes.current) } : null,
-    matrix, mappings, groupColumns, rowModes, active, view, deleted, colWidths, frozenCols, labelPattern, labelTarget, labelPicks, labelOverrides, ops, locales, variant, bags,
+    matrix, mappings, groupColumns, rowModes, active, view, deleted, colWidths, frozenCols, tags, labelPattern, labelTarget, labelPicks, labelOverrides, ops, locales, variant, bags,
   })
 
   // write the current project to storage; also bumps its "last saved" time
@@ -165,7 +168,7 @@ export default function App() {
     const t = setTimeout(persist, 400)
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hydrated, currentId, feed, matrix, mappings, groupColumns, rowModes, active, view, deleted, colWidths, frozenCols, labelPattern, labelTarget, labelPicks, labelOverrides, ops, locales, variant, bags])
+  }, [hydrated, currentId, feed, matrix, mappings, groupColumns, rowModes, active, view, deleted, colWidths, frozenCols, tags, labelPattern, labelTarget, labelPicks, labelOverrides, ops, locales, variant, bags])
 
   const refreshProjects = () => setProjects(withOutlines(readIdx()?.projects ?? []))
   const openProject = async (id, data) => {
@@ -408,6 +411,10 @@ export default function App() {
             </div>
           )}
           </div>
+          <Button variant="outline" size="sm" className="help-btn" onClick={() => setHelp(true)} aria-label="Help" title="Help">
+            <Help />
+            {sideOpen && 'Help'}
+          </Button>
           <Button variant="outline" size="sm" className="theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
             aria-label="Toggle theme" title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
             {theme === 'dark' ? <Sun /> : <Moon />}
@@ -433,19 +440,11 @@ export default function App() {
                 <div className="panel-header">
                   <Tabs value={active} onValueChange={setActive} className="min-w-0 overflow-x-auto">
                     <TabsList>
-                      {feed.sheets.map((s) => {
-                        const r = result?.report[s.name]
-                        return (
-                          <TabsTrigger key={s.name} value={s.name}>
-                            {s.name}
-                            {r && <Badge variant="count">{r.count}</Badge>}
-                          </TabsTrigger>
-                        )
-                      })}
+                      {feed.sheets.map((s) => <TabsTrigger key={s.name} value={s.name}>{s.name}</TabsTrigger>)}
                     </TabsList>
                   </Tabs>
                   <div className="header-actions">
-                    <ToggleGroup className="view-switch" type="single" value={view} onValueChange={(v) => v && setView(v)} aria-label="View">
+                    <ToggleGroup className="view-switch" sliding type="single" value={view} onValueChange={(v) => v && setView(v)} aria-label="View">
                       <ToggleGroupItem value="map">Mapping</ToggleGroupItem>
                       <ToggleGroupItem value="preview">Preview</ToggleGroupItem>
                       <ToggleGroupItem value="check">Label check</ToggleGroupItem>
@@ -453,6 +452,7 @@ export default function App() {
                   </div>
                 </div>
 
+                <div>
                 {view === 'check' ? (
                   <LabelCheck matrix={checkMatrix} sheet={sheet} rows={result?.out[sheet.name] ?? []} ids={result?.ids[sheet.name] ?? []}
                     generated={!!result?.report[sheet.name]?.generated} pattern={labelPattern} onPattern={setLabelPattern}
@@ -487,6 +487,8 @@ export default function App() {
                     generated={result?.report[sheet.name]?.generated} deletedCount={result?.report[sheet.name]?.deleted ?? 0}
                     onDelete={(list) => setDeleted((d) => ({ ...d, [sheet.name]: [...(d[sheet.name] ?? []), ...list] }))}
                     frozen={frozenCols[sheet.name] ?? []}
+                    tags={tags[sheet.name] ?? {}}
+                    onTags={(id, list) => setTags((all) => { const cur = { ...(all[sheet.name] ?? {}) }; if (list.length) cur[id] = list; else delete cur[id]; return { ...all, [sheet.name]: cur } })}
                     // like Excel's "freeze panes": freezing a column also freezes every column to its left
                     onFreeze={(col) => setFrozenCols((all) => {
                       const names = sheet.columns.map((c) => c.name)
@@ -513,8 +515,10 @@ export default function App() {
                       if (px == null) delete cur[col]; else cur[col] = px
                       return { ...all, [sheet.name]: cur }
                     })}
+                    onUndoDelete={(list) => setDeleted((d) => ({ ...d, [sheet.name]: (d[sheet.name] ?? []).filter((id) => !list.includes(id)) }))}
                     onRestore={() => setDeleted((d) => ({ ...d, [sheet.name]: [] }))} />
                 )}
+                </div>
 
                 <div className="actionbar">
                   <span className="muted">
@@ -530,6 +534,7 @@ export default function App() {
           )}
         </main>
       </div>
+      <HelpDialog open={help} onClose={() => setHelp(false)} />
       {localeModal && ready && (
         <LocaleModal feed={feed} matrix={matrix} mappings={mappings} groupColumns={groupColumns}
           initial={localeModal.id ? locales.find((l) => l.id === localeModal.id) : null}

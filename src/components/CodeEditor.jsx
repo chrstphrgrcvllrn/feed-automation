@@ -47,8 +47,8 @@ export default function CodeEditor({ lang, column, value, onSave, onCancel }) {
     return found
   }, [query, text, lineJump])
   const cur = matches.length ? Math.min(active, matches.length - 1) : -1
-  const lines = text.split('\n').length
-  const status = L.status(text)
+  const lines = useMemo(() => text.split('\n').length, [text])
+  const status = useMemo(() => L.status(text), [L, text])
   // split syntax tokens wherever a search match starts / ends
   const marked = useMemo(() => {
     if (!matches.length) return tokens
@@ -76,6 +76,22 @@ export default function CodeEditor({ lang, column, value, onSave, onCancel }) {
     }
     return parts
   }, [tokens, matches, cur])
+  // the colour layer is split into ~40-line HTML blocks: React only rewrites the block whose text changed,
+  // so typing stays fast in long values
+  const hlBlocks = useMemo(() => {
+    const blocks = []
+    let html = ''
+    let nl = 0
+    for (const k of marked) {
+      const t = k.t.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      html += k.c || k.hit ? `<span class="${k.c}${k.hit ? (k.hit === 2 ? ' tk-hit active' : ' tk-hit') : ''}">${t}</span>` : t
+      for (let i = k.t.indexOf('\n'); i >= 0; i = k.t.indexOf('\n', i + 1)) nl++
+      if (nl >= 40) { blocks.push(html); html = ''; nl = 0 }
+    }
+    blocks.push(html + '\n')
+    return blocks
+  }, [marked])
+  const gutterText = useMemo(() => Array.from({ length: lines }, (_, i) => i + 1).join('\n'), [lines])
   const dirty = text !== initial
   const asOneLine = singleLine && pretty // what gets saved: collapse the pretty view back to one line
   const output = () => (asOneLine ? L.minify(text) : text)
@@ -205,14 +221,11 @@ export default function CodeEditor({ lang, column, value, onSave, onCancel }) {
           {query && <Button variant="ghost" size="icon-sm" onClick={() => { setQuery(''); ta.current?.focus() }} aria-label="Clear search"><X /></Button>}
         </div>
         <div className="code">
-          <div className="code-gutter" ref={gutter} aria-hidden="true">
-            {Array.from({ length: lines }, (_, i) => <div key={i}>{i + 1}</div>)}
+          <div className="code-gutter" ref={gutter} aria-hidden="true" style={{ width: Math.max(2, String(lines).length) * 7.9 + 23 }}>
+            {gutterText}
           </div>
           <div className="code-area">
-            <pre className="code-hl" ref={hl} aria-hidden="true">
-              {marked.map((k, i) => (k.c || k.hit ? <span key={i} className={`${k.c}${k.hit ? (k.hit === 2 ? ' tk-hit active' : ' tk-hit') : ''}`}>{k.t}</span> : k.t))}
-              {'\n'}
-            </pre>
+            <pre className="code-hl" ref={hl} aria-hidden="true">{hlBlocks.map((h, i) => <span key={i} dangerouslySetInnerHTML={{ __html: h }} />)}</pre>
             <textarea ref={ta} className="code-input" value={text} spellCheck={false} autoCapitalize="off" autoCorrect="off" wrap="off"
               onChange={(e) => setText(e.target.value)} onScroll={sync} onKeyDown={onKeyDown} aria-label={`${L.label} code`} />
           </div>

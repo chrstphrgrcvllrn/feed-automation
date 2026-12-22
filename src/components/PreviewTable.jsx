@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import ValueFilter from './ValueFilter.jsx'
 import AppendMenu from './AppendMenu.jsx'
 import CodeEditor from './CodeEditor.jsx'
@@ -9,14 +9,147 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { ArrowUturnLeftIcon, EllipsisHorizontalIcon } from '@heroicons/react/24/outline'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 
 const LIMIT = 200
-const DEFAULT_W = 160
+const DEFAULT_W = 150
+// default column width = enough to show the whole header name (text + left padding + the filter / pin icons on the right)
+let _ctx
+const headerW = (name) => {
+  try {
+    _ctx ??= document.createElement('canvas').getContext('2d')
+    _ctx.font = `600 14px ${getComputedStyle(document.body).fontFamily}`
+    return Math.ceil(_ctx.measureText(name).width + name.length * 0.3) + 24 + 24 + 52 + 10 // th padding + pr-6 + two header buttons / gaps + slack
+  } catch { return name.length * 9 + 72 }
+}
 const MIN_W = 50
 
-export default function PreviewTable({ sheet, rows, ids, generated, deletedCount, onDelete, onRestore, widths = {}, onWidth, frozen = [], onFreeze, appends = [], onAppend, onRemoveAppend, edited = {}, onEdit, onResetEdits, localeName = '', localCols = [], flags = {}, ownEdits, inheritedDeleted = 0 }) {
-  const w = (name) => widths[name] ?? DEFAULT_W
+// spaces, hyphens and underscores in a query match each other ("see 1" finds "see-1" and "see_1")
+const fuzzyRe = (query) => {
+  const parts = query.trim().split(/[\s_-]+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  return parts.length ? new RegExp(parts.join('[\\s_-]*'), 'i') : null
+}
+const markText = (text, re) => {
+  if (!re || !text) return text
+  const g = new RegExp(re.source, 'gi')
+  const out = []
+  let at = 0
+  for (const m of text.matchAll(g)) {
+    if (!m[0]) continue
+    if (m.index > at) out.push(text.slice(at, m.index))
+    out.push(<mark key={m.index} className="rounded-sm bg-[#fde047] px-0.5 text-[#1f2937] ring-1 ring-[#eab308]">{m[0]}</mark>)
+    at = m.index + m[0].length
+  }
+  out.push(text.slice(at))
+  return out
+}
+
+// circular countdown ring (2 s) with an optional icon in the middle
+const CountdownRing = ({ size = 22, children }) => (
+  <span className="relative inline-grid place-items-center" style={{ width: size, height: size }} aria-hidden>
+    <svg className="absolute inset-0 -rotate-90" viewBox="0 0 24 24" width={size} height={size}>
+      <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" strokeOpacity=".25" strokeWidth="2.5" />
+      <circle className="ring-run" cx="12" cy="12" r="10" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" pathLength="100" strokeDasharray="100" />
+    </svg>
+    {children}
+  </span>
+)
+
+const TagPicks = ({ title, list, onPick }) => list.length === 0 ? null : (
+  <div className="mt-2">
+    <div className="mb-1 text-[11px] font-semibold text-muted-foreground">{title}</div>
+    <div className="flex flex-wrap gap-1">{list.map((t) => <button type="button" key={t} className="tag-chip" style={tagStyle(t)} onClick={() => onPick(t)}>{t}</button>)}</div>
+  </div>
+)
+// tags on one row: chips with ×, and a "+" that opens a small box to type a new tag or pick an existing one
+const TAG_HUES = [217, 262, 152, 28, 340, 190]
+const tagStyle = (t) => { let h = 0; for (const ch of t) h = (h * 31 + ch.charCodeAt(0)) >>> 0; const hue = TAG_HUES[h % TAG_HUES.length]; return { background: `hsl(${hue} 80% 55% / .14)`, color: `hsl(${hue} 55% 38%)`, borderColor: `hsl(${hue} 70% 50% / .35)` } }
+function TagCell({ tags, all, onChange }) {
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState('')
+  const add = (t) => { t = t.trim(); if (t && !tags.some((x) => x.toLowerCase() === t.toLowerCase())) onChange([...tags, t]); setText('') }
+  const match = (t) => !tags.some((x) => x.toLowerCase() === t.toLowerCase()) && (!text || t.toLowerCase().includes(text.toLowerCase()))
+  const options = all.filter(match)
+  return (
+    <div className="tag-cell" onMouseDown={(e) => e.stopPropagation()}>
+      {tags.map((t) => (
+        <span key={t} className="tag-chip" style={tagStyle(t)}>
+          {t}<button type="button" aria-label={`Remove tag ${t}`} onClick={() => onChange(tags.filter((x) => x !== t))}>×</button>
+        </span>
+      ))}
+      <Popover open={open} onOpenChange={(o) => { setOpen(o); if (!o) setText('') }}>
+        <PopoverTrigger asChild>
+          <button type="button" className="tag-add" aria-label="Add tag" title="Add a tag to this row">{tags.length ? '+' : '+ Tag'}</button>
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-52 p-2">
+          <Input autoFocus value={text} placeholder="Type a tag, press Enter" className="h-8 text-sm" aria-label="New tag"
+            onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add(text) } }} />
+          <TagPicks title="Your tags" list={options.slice(0, 12)} onPick={add} />
+        </PopoverContent>
+      </Popover>
+    </div>
+  )
+}
+
+// suggested tags in a modal: tick the ones you want, save them, each lands on every row that has that value
+function SuggestDialog({ ideas, onSave }) {
+  const [open, setOpen] = useState(false)
+  const [pick, setPick] = useState(() => new Set())
+  const toggle = (v) => setPick((c) => { const x = new Set(c); x.has(v) ? x.delete(v) : x.add(v); return x })
+  const close = (o) => { setOpen(o); if (!o) setPick(new Set()) }
+  return (
+    <>
+      <Button variant="outline" size="sm" className="h-6 rounded-full px-2.5 text-xs" onClick={() => setOpen(true)} title="Tags suggested from the values in your data">Suggested tags ({ideas.length})</Button>
+      <Dialog open={open} onOpenChange={close}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Suggested tags</DialogTitle>
+            <DialogDescription>Tick the ones you want. Each tag is saved on every row that contains that value.</DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[50vh] overflow-auto">
+            {ideas.map((x) => (
+              <label key={x.value} className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-sm hover:bg-[var(--gray-100)]">
+                <Checkbox checked={pick.has(x.value)} onCheckedChange={() => toggle(x.value)} aria-label={`Tag ${x.value}`} />
+                <span className="tag-chip" style={tagStyle(x.value)}>{x.value}</span>
+                <span className="ml-auto text-xs text-muted-foreground">{x.rowIds.length} {x.rowIds.length === 1 ? 'row' : 'rows'}</span>
+              </label>
+            ))}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => close(false)}>Cancel</Button>
+            <Button disabled={pick.size === 0} onClick={() => { ideas.filter((x) => pick.has(x.value)).forEach(onSave); close(false) }}>Save {pick.size || ''} {pick.size === 1 ? 'tag' : 'tags'}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
+// tag every ticked row in one go
+function BulkTag({ count, all, onAdd, onClear }) {
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState('')
+  const go = (t) => { onAdd(t); setText(''); setOpen(false) }
+  const match = (t) => !text || t.toLowerCase().includes(text.toLowerCase())
+  const options = all.filter(match)
+  return (
+    <Popover open={open} onOpenChange={(o) => { setOpen(o); if (!o) setText('') }}>
+      <PopoverTrigger asChild><Button variant="outline" size="sm" title="Add one tag to all ticked rows">Tag selected ({count})</Button></PopoverTrigger>
+      <PopoverContent align="start" className="w-56 p-2">
+        <Input autoFocus value={text} placeholder={`Tag ${count} rows — type, press Enter`} className="h-8 text-sm" aria-label="Tag for selected rows"
+          onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); go(text) } }} />
+        <TagPicks title="Your tags" list={options.slice(0, 12)} onPick={go} />
+        <button type="button" className="mt-2 text-xs text-muted-foreground underline hover:text-foreground" onClick={() => { onClear(); setOpen(false) }}>Clear tags from selected</button>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+export default function PreviewTable({ sheet, rows, ids, generated, deletedCount, onDelete, onRestore, widths = {}, onWidth, frozen = [], onFreeze, appends = [], onAppend, onRemoveAppend, edited = {}, onEdit, onResetEdits, localeName = '', localCols = [], flags = {}, tags = {}, onTags, ownEdits, inheritedDeleted = 0 }) {
+  const w = (name) => widths[name] ?? Math.min(480, Math.max(DEFAULT_W, headerW(name)))
   const [sel, setSel] = useState(() => new Set())
   const last = useRef(null)
   // drop selections that no longer exist (row deleted, mapping changed) or belong to another sheet
@@ -25,18 +158,50 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
   const [colFilter, setColFilter] = useState({})
   const [hideEmpty, setHideEmpty] = useState(true)
   const [valFilter, setValFilter] = useState({}) // { column: Set of allowed values }
-  useEffect(() => { setQ(''); setColFilter({}); setValFilter({}) }, [sheet.name])
+  const [tagQ, setTagQ] = useState('')
+  const [tagSel, setTagSel] = useState(() => new Set()) // tags toggled on in the quick-filter bar
+  useEffect(() => { setQ(''); setColFilter({}); setValFilter({}); setTagQ(''); setTagSel(new Set()) }, [sheet.name])
+  const allTags = [...new Set(Object.values(tags).flat())].sort((a, b) => a.localeCompare(b))
+  const tagRe = fuzzyRe(tagQ)
+  // auto-suggest: values of columns that repeat a lot (platform, size, phase…) make handy tags
+  const suggestCols = useMemo(() => sheet.columns.map((c, k) => {
+    const vals = new Set(rows.map((r) => r[k]).filter((v) => v != null && String(v).trim() !== ''))
+    return vals.size >= 2 && vals.size <= 12 && [...vals].every((v) => String(v).length <= 28) ? k : -1
+  }).filter((k) => k >= 0), [rows, sheet])
+  // suggested tags for the bar: each repeating value, with the rows that contain it
+  const suggestions = useMemo(() => {
+    const byVal = new Map()
+    const add = (v, id) => { if (!byVal.has(v)) byVal.set(v, new Set()); byVal.get(v).add(id) }
+    const nameCol = sheet.columns.findIndex((c) => c.name === 'Version Name')
+    rows.forEach((r, p) => {
+      for (const k of suggestCols) { const v = String(r[k] ?? '').trim(); if (v) add(v, ids[p]) }
+      // words inside the Version Name (See-1-Meta_Defender_L663_27MY… → Meta, 27MY, …)
+      if (nameCol >= 0) for (const w of new Set(String(r[nameCol] ?? '').split(/[\s_-]+/))) if (w.length >= 2 && !/^\d+$/.test(w)) add(w, ids[p])
+    })
+    // same word in different case counts once; keep the first spelling
+    const seen = new Set()
+    return [...byVal].map(([value, set]) => ({ value, rowIds: [...set] }))
+      .filter((x) => x.rowIds.length < rows.length && x.rowIds.length >= 1 && !seen.has(x.value.toLowerCase()) && seen.add(x.value.toLowerCase()))
+      .slice(0, 60)
+  }, [rows, ids, suggestCols, sheet])
+  const saveSuggestion = (x) => x.rowIds.forEach((id) => { const cur = tags[id] ?? []; if (!cur.includes(x.value)) onTags?.(id, [...cur, x.value]) })
+  const ideas = suggestions.filter((x) => !allTags.some((t) => t.toLowerCase() === x.value.toLowerCase()))
   const distinctOf = (k) => { const m = new Map(); for (const r of rows) m.set(r[k] ?? '', (m.get(r[k] ?? '') ?? 0) + 1); return m }
 
   // `view` = positions (into rows/ids) that pass the search + column filters
-  const needle = q.trim().toLowerCase()
+  const needle = fuzzyRe(q)
   const active = Object.entries(colFilter).filter(([, v]) => v.trim())
+  const activeRe = active.map(([name, v]) => [name, fuzzyRe(v)]).filter(([, re]) => re)
+  const colRe = Object.fromEntries(activeRe)
+  const cellRe = (name) => { const a = needle, b = colRe[name]; return a && b ? new RegExp(`(?:${a.source})|(?:${b.source})`, 'i') : a || b || null }
   const colIndex = Object.fromEntries(sheet.columns.map((c, k) => [c.name, k]))
   const valActive = Object.entries(valFilter)
   const view = rows.reduce((acc, r, i) => {
-    if (needle && !r.some((v) => v.toLowerCase().includes(needle))) return acc
+    if (tagRe && !(tags[ids[i]] ?? []).some((t) => tagRe.test(t))) return acc
+    if (tagSel.size && ![...tagSel].every((t) => (tags[ids[i]] ?? []).includes(t))) return acc
+    if (needle && !r.some((v) => needle.test(v))) return acc
     if (valActive.some(([name, set]) => !set.has(r[colIndex[name]] ?? ''))) return acc
-    if (active.some(([name, v]) => !(r[colIndex[name]] ?? '').toLowerCase().includes(v.trim().toLowerCase()))) return acc
+    if (activeRe.some(([name, re]) => !re.test(r[colIndex[name]] ?? ''))) return acc
     acc.push(i)
     return acc
   }, [])
@@ -46,8 +211,17 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
   const keyCol = sheet.columns.findIndex((c) => c.name === 'Version Name')
   const hasKey = keyCol >= 0
   const [listOpen, setListOpen] = useState(false)
+  const [hoverSize, setHoverSize] = useState(null)
+  const [uvQuery, setUvQuery] = useState('')
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [appendOpen, setAppendOpen] = useState(false)
+  const [density, setDensityState] = useState(() => { try { return localStorage.getItem('feed-automation-density') || 'list' } catch { return 'list' } })
+  const setDensity = (v) => { setDensityState(v); try { localStorage.setItem('feed-automation-density', v) } catch { /* private mode */ } }
+  const uvList = useRef(null)
   const tplCol = sheet.columns.findIndex((c) => c.name === 'Template')
   useEffect(() => { setListOpen(false) }, [sheet.name])
+  useEffect(() => { if (!listOpen) setUvQuery('') }, [listOpen])
+  useEffect(() => { uvList.current?.querySelector('mark')?.scrollIntoView({ block: 'nearest' }) }, [uvQuery])
   useEffect(() => {
     if (!listOpen) return
     const onKey = (e) => e.key === 'Escape' && setListOpen(false)
@@ -60,6 +234,15 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
     const k = hasKey ? rows[i][keyCol] : String(i)
     if (!groups.has(k)) groups.set(k, [])
     groups.get(k).push(i)
+  }
+  const sizeList = tplCol >= 0 ? [...new Set([...groups.values()].flatMap((m) => m.map((i) => rows[i][tplCol])))] : []
+  const uvRe = fuzzyRe(uvQuery)
+  const hl = (text) => markText(text, uvRe)
+  // each size gets its own soft tint (golden-angle hues) shown while hovering
+  const sizeStyle = (z) => {
+    if (hoverSize !== z) return undefined
+    const h = (sizeList.indexOf(z) * 137.5) % 360
+    return { background: `hsl(${h} 80% 55% / 0.22)`, borderColor: `hsl(${h} 70% 50% / 0.65)` }
   }
   // what the table lists: one entry per row
   const shown = view.map((i) => [i]).map((m) => ({ pos: m[0], members: m.map((i) => ids[i]) }))
@@ -139,7 +322,28 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
     setEditing(null)
   }
   const membersOf = (repIds) => shown.filter((x) => repIds.includes(ids[x.pos])).flatMap((x) => x.members)
-  const del = (repIds) => { const list = membersOf(repIds); onDelete(list); setSel((s) => new Set([...s].filter((id) => !list.includes(id) && live.has(id)))) }
+  // delete = 2 s grace period shown inside the delete button itself; Undo cancels, otherwise the rows are removed
+  const [pending, setPending] = useState(null) // { repIds, list, kind }
+  const pendingRef = useRef(null)
+  const timerRef = useRef(null)
+  const commitPending = () => {
+    const p = pendingRef.current
+    if (!p) return
+    clearTimeout(timerRef.current)
+    pendingRef.current = null
+    setPending(null)
+    onDelete(p.list)
+    setSel((s0) => new Set([...s0].filter((id) => !p.list.includes(id))))
+  }
+  const del = (repIds, kind) => {
+    commitPending() // a second delete finalizes the first one right away
+    const p = { repIds, list: membersOf(repIds), kind }
+    pendingRef.current = p
+    setPending(p)
+    timerRef.current = setTimeout(commitPending, 2000)
+  }
+  const undoDelete = () => { clearTimeout(timerRef.current); pendingRef.current = null; setPending(null) }
+  useEffect(() => () => commitPending(), []) // leaving the tab never drops a delete
   // frozen columns are moved to the front and pinned to the left edge
   const emptyCols = new Set(sheet.columns.filter((c, k) => !rows.some((r) => (r[k] ?? '') !== '')).map((c) => c.name))
   const hidden = (c) => hideEmpty && emptyCols.has(c.name) && !frozen.includes(c.name)
@@ -169,6 +373,11 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
     <div className="preview">
       <div className="sheet-bar preview-bar">
         <div>
+          <div className="relative mr-3 inline-block align-middle">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input type="text" className="h-8 w-[330px] pl-8 pr-8" value={q} placeholder="Search all columns" aria-label="Search all columns" onChange={(e) => setQ(e.target.value)} />
+            {q && <Button variant="ghost" size="icon-sm" className="absolute right-0.5 top-1/2 size-6 -translate-y-1/2" aria-label="Clear search" onClick={() => setQ('')}><X /></Button>}
+          </div>
           <strong>{sheet.name}</strong>{' '}
           <span className="muted">
             {filtering ? `${view.length} of ${rows.length} rows` : `${rows.length} rows`}
@@ -186,39 +395,84 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
         <div className="header-actions">
           {shown.length > LIMIT && <span className="muted">Showing first {LIMIT}</span>}
           <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input type="text" className="h-8 w-[220px] pl-8 pr-8" value={q} placeholder="Search all columns" aria-label="Search all columns" onChange={(e) => setQ(e.target.value)} />
-            {q && <Button variant="ghost" size="icon-sm" className="absolute right-0.5 top-1/2 size-6 -translate-y-1/2" aria-label="Clear search" onClick={() => setQ('')}><X /></Button>}
-          </div>
-          {emptyCols.size > 0 && (
-            <Button variant={hideEmpty ? 'secondary' : 'outline'} size="sm" onClick={() => setHideEmpty((h) => !h)}
-              title={hideEmpty ? 'Show the columns that have no values' : 'Hide the columns that have no values'}>
-              {hideEmpty ? `${emptyCols.size} empty hidden` : 'Hide empty'}
-            </Button>
-          )}
-          <AppendMenu columns={sheet.columns} ops={appends} onApply={onAppend} onRemove={onRemoveAppend}
+            <Popover open={moreOpen} onOpenChange={setMoreOpen}>
+              <PopoverTrigger asChild>
+                <Button variant="outline" size="icon-sm" className="h-8 w-8" aria-label="More actions" title="More: Append / Override, Reset edits, empty columns, row density">
+                  <EllipsisHorizontalIcon className="size-4" />
+                  {(appends.length > 0 || editCount > 0 || (emptyCols.size > 0 && !hideEmpty) || density !== 'list') && <span className="absolute -right-1 -top-1 size-2 rounded-full bg-[var(--blue)]" />}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="grid w-64 gap-0.5 p-1" onCloseAutoFocus={(e) => e.preventDefault()}>
+                <Button variant="ghost" size="sm" className="justify-between font-normal" onClick={() => { setMoreOpen(false); setTimeout(() => setAppendOpen(true), 60) }} title="Append text to, or overwrite, a column on the filtered or ticked rows">
+                  Append / Override…{appends.length > 0 && <Badge variant="count">{appends.length}</Badge>}
+                </Button>
+                <Button variant="ghost" size="sm" className="justify-between font-normal" disabled={editCount === 0} onClick={() => { setMoreOpen(false); setConfirmReset(true) }} title="Undo all manual cell edits on this tab">
+                  Reset edits{editCount > 0 && <Badge variant="count">{editCount}</Badge>}
+                </Button>
+                {emptyCols.size > 0 && (
+                  <Button variant="ghost" size="sm" className="justify-between font-normal" onClick={() => setHideEmpty((h) => !h)} title="Columns that have no values">
+                    {hideEmpty ? 'Show empty columns' : 'Hide empty columns'}<Badge variant="count">{emptyCols.size}</Badge>
+                  </Button>
+                )}
+                <div className="my-1 h-px bg-border" />
+                <div className="px-2.5 pb-1 pt-0.5 text-xs font-semibold text-muted-foreground">Row density</div>
+                <ToggleGroup type="single" size="sm" className="mx-1 mb-1 w-auto" aria-label="Row density" value={density} onValueChange={(v) => v && setDensity(v)}>
+                  <ToggleGroupItem value="compact" className="flex-1" title="Compact rows">Compact</ToggleGroupItem>
+                  <ToggleGroupItem value="default" className="flex-1" title="Default rows">Default</ToggleGroupItem>
+                  <ToggleGroupItem value="list" className="flex-1" title="List view: roomy rows separated by thin lines">List</ToggleGroupItem>
+                </ToggleGroup>
+              </PopoverContent>
+            </Popover>
+            <AppendMenu open={appendOpen} onOpenChange={setAppendOpen} columns={sheet.columns} ops={appends} onApply={onAppend} onRemove={onRemoveAppend}
             filtered={{ count: view.length, ids: view.map((i) => ids[i]), isFiltered: filtering }}
             selected={{ count: membersOf(picked).length, ids: membersOf(picked) }}
             example={(col) => { const k = colIndex[col]; const r = rows[view[0]]; return r && k != null ? r[k] : null }} />
-          {editCount > 0 && <Button variant="outline" size="sm" onClick={() => setConfirmReset(true)} title="Undo all manual cell edits on this tab">Reset edits ({editCount})</Button>}
-          {(q || active.length > 0 || valActive.length > 0) && (
-            <Button variant="outline" size="sm" onClick={() => { setQ(''); setColFilter({}); setValFilter({}) }}>Reset filters</Button>
+          </div>
+          {(q || tagQ || tagSel.size > 0 || active.length > 0 || valActive.length > 0) && (
+            <Button variant="outline" size="sm" onClick={() => { setQ(''); setColFilter({}); setValFilter({}); setTagQ(''); setTagSel(new Set()) }}>Reset filters</Button>
           )}
           {picked.length > 0 && (<>
+          <BulkTag count={picked.length} all={allTags}
+            onAdd={(t) => { t = t.trim(); if (t) picked.forEach((id) => { const cur = tags[id] ?? []; if (!cur.some((x) => x.toLowerCase() === t.toLowerCase())) onTags?.(id, [...cur, t]) }) }}
+            onClear={() => picked.forEach((id) => onTags?.(id, []))} />
           <Button variant="outline" size="sm" onClick={() => setSel(new Set())}>Clear selection</Button>
-          <Button variant="destructive" size="sm" onClick={() => del(picked)}>
+          {pending?.kind === 'sel' ? (
+            <Button variant="destructive" size="sm" onClick={undoDelete} title="Undo the delete">
+              <CountdownRing key={pending.list.join()} size={16} />
+              Undo delete ({pending.list.length})
+            </Button>
+          ) : (
+          <Button variant="destructive" size="sm" onClick={() => del(picked, 'sel')}>
             Delete selected{picked.length ? ` (${picked.length})` : ''}
           </Button>
+          )}
           </>)}
           {deletedCount - inheritedDeleted > 0 && <Button variant="outline" size="sm" onClick={onRestore}>Restore deleted</Button>}
         </div>
       </div>
-      <div className={`table-wrap ${dragging ? 'dragging' : ''}`} ref={wrapRef}>
+      {(allTags.length > 0 || ideas.length > 0) && (
+        <div className="tag-bar" aria-label="Quick tag filter">
+          <span className="text-xs font-semibold text-muted-foreground">Tags</span>
+          {allTags.map((t) => {
+            const on = tagSel.has(t)
+            return (
+              <button type="button" key={t} className={`tag-chip tag-pick ${on ? 'on' : ''}`} style={tagStyle(t)} aria-pressed={on}
+                title={on ? 'Click to stop filtering by this tag' : 'Show only rows with this tag (pick several to see rows that have all of them)'}
+                onClick={() => setTagSel((c) => { const x = new Set(c); x.has(t) ? x.delete(t) : x.add(t); return x })}>
+                {t}
+              </button>
+            )
+          })}
+          {ideas.length > 0 && <><span className="tag-bar-sep" /><SuggestDialog ideas={ideas} onSave={saveSuggestion} /></>}
+        </div>
+      )}
+      <div className={`table-wrap density-${density} ${dragging ? 'dragging' : ''}`} ref={wrapRef}>
         <table style={{ width: total }}>
           <colgroup>
             <col style={{ width: 36 }} />
             <col style={{ width: 44 }} />
             {order.map(({ c }) => <col key={c.name} style={{ width: w(c.name) }} />)}
+            <col style={{ width: 190 }} />
             <col style={{ width: 44 }} />
           </colgroup>
           <thead>
@@ -243,6 +497,7 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
                     onPointerDown={(e) => startResize(e, c.name)} onDoubleClick={() => onWidth(c.name, null)} />
                 </th>
               ))}
+              <th className="tags-col">Tags</th>
               <th className="act" />
             </tr>
             <tr className="filter-row">
@@ -253,6 +508,10 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
                     className={`h-7 px-2 text-xs ${colFilter[c.name] ? 'on' : ''}`} onChange={(e) => setColFilter((f) => ({ ...f, [c.name]: e.target.value }))} />
                 </th>
               ))}
+              <th className="tags-col">
+                <Input type="text" value={tagQ} placeholder="Filter" aria-label="Filter tags" list="tag-options" className={`h-7 px-2 text-xs ${tagQ ? 'on' : ''}`} onChange={(e) => setTagQ(e.target.value)} />
+                <datalist id="tag-options">{allTags.map((t) => <option key={t} value={t} />)}</datalist>
+              </th>
               <th className="act" />
             </tr>
           </thead>
@@ -260,7 +519,7 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
             {shown.slice(0, LIMIT).map((x, v) => {
               const i = x.pos
               return (
-                <tr key={ids[i]} data-v={v} className={sel.has(ids[i]) ? 'selected' : ''} onMouseDown={(e) => startDrag(e, v)}>
+                <tr key={ids[i]} data-v={v} className={(sel.has(ids[i]) ? 'selected ' : '') + (pending && x.members.some((m) => pending.list.includes(m)) ? 'pending-del' : '')} onMouseDown={(e) => startDrag(e, v)}>
                   <td className="chk frz" style={{ left: 0 }}>
                     <Checkbox aria-label={`Select row ${i + 1}`} checked={sel.has(ids[i])}
                       onClick={(e) => toggle(v, !sel.has(ids[i]), e.shiftKey)} />
@@ -277,20 +536,27 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
                           onChange={(e) => setEditing({ ...editing, value: e.target.value })}
                           onBlur={() => commit(val)}
                           onKeyDown={(e) => { if (e.key === 'Enter') commit(val); else if (e.key === 'Escape') setEditing(null) }} />
-                      ) : detectLang(val, c.name) ? <><span className="css-tag" title="Contains code · double-click to open the code editor">{detectLang(val, c.name).toUpperCase()}</span><code className="css-inline">{val}</code></> : val}
+                      ) : detectLang(val, c.name) ? <><span className="css-tag" title="Contains code · double-click to open the code editor">{detectLang(val, c.name).toUpperCase()}</span><code className="css-inline">{val}</code></> : markText(val, cellRe(c.name))}
                     </td>
                   ) })}
+                  <td className="tags-col"><TagCell tags={tags[ids[i]] ?? []} all={allTags} onChange={(list) => onTags?.(ids[i], list)} /></td>
                   <td className="act">
+                    {pending?.kind === 'row' && pending.repIds[0] === ids[i] ? (
+                      <Button variant="ghost" size="icon-sm" className="del bg-destructive text-white hover:bg-destructive/90 hover:text-white" title="Undo the delete" aria-label={`Undo delete row ${i + 1}`} onClick={undoDelete}>
+                        <CountdownRing key={ids[i]} size={24}><ArrowUturnLeftIcon className="size-3" /></CountdownRing>
+                      </Button>
+                    ) : (
                     <Button variant="ghost" size="icon-sm" className="del hover:bg-err-bg hover:text-err" title={x.members.length > 1 ? `Delete this version (${x.members.length} rows)` : 'Delete this row from the export'}
-                      aria-label={`Delete row ${i + 1}`} onClick={() => del([ids[i]])}>
+                      aria-label={`Delete row ${i + 1}`} onClick={() => del([ids[i]], 'row')}>
                       <Trash2 />
                     </Button>
+                    )}
                   </td>
                 </tr>
               )
             })}
             {shown.length === 0 && (
-              <tr className="none"><td colSpan={order.length + 3}>{rows.length ? 'No rows match the current search / filters.' : 'No rows.'}</td></tr>
+              <tr className="none"><td colSpan={order.length + 4}>{rows.length ? 'No rows match the current search / filters.' : 'No rows.'}</td></tr>
             )}
           </tbody>
         </table>
@@ -315,19 +581,32 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
         </DialogContent>
       </Dialog>
       <Dialog open={listOpen} onOpenChange={setListOpen}>
-        <DialogContent className="max-h-[80vh] gap-3 sm:max-w-xl" aria-describedby="uv-desc">
+        <DialogContent className="max-h-[80vh] w-fit min-w-[28rem] gap-3 sm:max-w-[min(1500px,calc(100vw-2rem))]" aria-describedby="uv-desc">
           <DialogHeader>
             <DialogTitle>Unique versions</DialogTitle>
             <DialogDescription id="uv-desc">{groups.size} {groups.size === 1 ? 'version' : 'versions'} · {view.length} rows{filtering ? ' (filtered)' : ''} · click one to filter the table</DialogDescription>
           </DialogHeader>
-          <ol className="m-0 flex min-h-0 list-none flex-col gap-0.5 overflow-auto p-0">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-[18px] -translate-y-1/2 text-muted-foreground" />
+            <Input type="text" className="h-11 pl-9 text-[15px]" value={uvQuery} placeholder="Search versions (matches are highlighted)" aria-label="Search unique versions" onChange={(e) => setUvQuery(e.target.value)} />
+          </div>
+          {tplCol >= 0 && (() => {
+            const sizes = sizeList
+            return (
+              <div className="flex flex-wrap items-center gap-1" onMouseLeave={() => setHoverSize(null)}>
+                <span className="mr-1 text-xs font-semibold text-muted-foreground">Sizes</span>
+                {sizes.map((z) => <Badge key={z} variant="outline" onMouseEnter={() => setHoverSize(z)} style={sizeStyle(z)} className="cursor-default font-normal transition-colors">{z}</Badge>)}
+              </div>
+            )
+          })()}
+          <ol ref={uvList} className="m-0 grid min-h-0 list-none grid-cols-[max-content_max-content_max-content_max-content] content-start gap-x-4 gap-y-0.5 overflow-auto p-0">
             {[...groups.entries()].map(([name, members]) => (
-              <li key={name}>
-                <Button variant="ghost" className="h-auto w-full justify-between gap-3 px-3 py-2 text-left font-normal"
+              <li key={name} className="contents">
+                <Button variant="ghost" className="col-span-2 grid h-auto w-full [grid-template-columns:subgrid] items-center justify-start gap-x-4 px-3 py-2 text-left font-normal"
                   onClick={() => { setColFilter((f) => ({ ...f, 'Version Name': name })); setListOpen(false) }}>
-                  <span className="min-w-0 truncate font-semibold">{name || '(blank)'}</span>
-                  <span className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-                    {tplCol >= 0 && members.map((i) => <Badge key={i} variant="outline" className="font-normal">{rows[i][tplCol]}</Badge>)}
+                  <span className="min-w-0 break-words font-semibold whitespace-normal">{name ? hl(name) : '(blank)'}</span>
+                  <span className="flex shrink-0 flex-wrap items-center justify-start gap-1">
+                    {tplCol >= 0 && members.map((i) => <Badge key={i} variant="outline" onMouseEnter={() => setHoverSize(rows[i][tplCol])} onMouseLeave={() => setHoverSize(null)} style={sizeStyle(rows[i][tplCol])} className="font-normal transition-colors">{rows[i][tplCol]}</Badge>)}
                     <Badge variant="secondary">×{members.length}</Badge>
                   </span>
                 </Button>

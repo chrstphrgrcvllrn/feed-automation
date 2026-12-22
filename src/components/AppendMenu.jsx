@@ -5,13 +5,12 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 
 const Field = ({ label, children }) => <div className="grid gap-1.5"><Label className="text-xs font-semibold text-muted-foreground">{label}</Label>{children}</div>
 
 /** Toolbar popover: append text to, or overwrite, a column's value for the filtered / ticked rows. */
-export default function AppendMenu({ columns, filtered, selected, ops, example, onApply, onRemove }) {
-  const [open, setOpen] = useState(false)
+export default function AppendMenu({ columns, filtered, selected, ops, example, onApply, onRemove, open, onOpenChange: setOpen }) {
   const [text, setText] = useState('')
   const [override, setOverride] = useState(false)
   const [column, setColumn] = useState('')
@@ -29,11 +28,7 @@ export default function AppendMenu({ columns, filtered, selected, ops, example, 
 
 return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" title="Append text to, or overwrite, a column on the filtered or ticked rows">
-          Append / Override…{ops.length > 0 && <Badge variant="count">{ops.length}</Badge>}
-        </Button>
-      </PopoverTrigger>
+      <PopoverAnchor className="absolute inset-0 pointer-events-none" />
       <PopoverContent align="end" className="grid w-[360px] gap-3" aria-label="Append text to a column">
         <strong className="text-sm">{override ? 'Override a column' : 'Append text to a column'}</strong>
         <Field label="Mode">

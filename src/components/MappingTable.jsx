@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { shortName } from '../lib/matrix.js'
 import { expand, resolveToken, tokensIn, unknownTokens } from '../lib/mapping.js'
 import Select from './Select.jsx'
+import { HelpPopover } from './HelpDialog.jsx'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
@@ -9,6 +10,11 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Label } from '@/components/ui/label'
 
 const CUSTOM = '__custom__'
+
+/** Column header with a small ? (its own popover) kept on the same line as the label. */
+const HeadCell = ({ topic, children }) => (
+  <span className="head-cell">{children}<HelpPopover topic={topic} /></span>
+)
 
 export default function MappingTable({ sheet, matrix, map, onChange, rowMode, onRowMode, generated, groupColumns, locale, localized = [], onToggleLoc }) {
   const [onlyMapped, setOnlyMapped] = useState(false)
@@ -40,7 +46,7 @@ export default function MappingTable({ sheet, matrix, map, onChange, rowMode, on
           </Button>
         )}
         <Label className="inline">
-          Rows
+          Rows <HelpPopover topic="rows" />
           <Select className="w-[200px]" value={rowMode} onChange={(e) => onRowMode(e.target.value)}>
             <option value="all">One per matrix row</option>
             <option value="unique">Unique rows only</option>
@@ -50,7 +56,13 @@ export default function MappingTable({ sheet, matrix, map, onChange, rowMode, on
       </div>
 
       {locale && <p className="loc-banner">Localization <b>{locale.name}</b>: columns set to <b>{locale.name}</b> read from the {locale.name} matrix, the rest from EN. Change it per column below.</p>}
-      <div className={`map-head ${locale ? 'with-loc' : ''}`}><span>Feed column</span><span>Matrix source</span><span>Fill blanks</span>{locale && <span>Read from</span>}<span>Example</span></div>
+      <div className={`map-head ${locale ? 'with-loc' : ''}`}>
+        <HeadCell topic="feed">Feed column</HeadCell>
+        <HeadCell topic="source">Matrix source</HeadCell>
+        <HeadCell topic="fill">Fill blanks</HeadCell>
+        {locale && <HeadCell topic="locale">Read from</HeadCell>}
+        <HeadCell topic="example">Example</HeadCell>
+      </div>
       {sheet.columns.filter((c) => !onlyMapped || map[c.name]).map((c) => {
         const m = map[c.name]
         const value = !m ? '' : m.mode === 'column' ? m.column : CUSTOM
