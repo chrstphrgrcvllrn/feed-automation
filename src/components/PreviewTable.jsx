@@ -526,11 +526,9 @@ export default function PreviewTable({ sheet, rows, ids, generated, deletedCount
                 <Button variant="ghost" size="sm" className="justify-between font-normal" disabled={editCount === 0} onClick={() => { setMoreOpen(false); setConfirmReset(true) }} title="Undo all manual cell edits on this tab">
                   Reset edits{editCount > 0 && <Badge variant="count">{editCount}</Badge>}
                 </Button>
-                {emptyCols.size > 0 && (
-                  <Button variant="ghost" size="sm" className="justify-between font-normal" onClick={() => setHideEmpty((h) => !h)} title="Columns that have no values">
-                    {hideEmpty ? 'Show empty columns' : 'Hide empty columns'}<Badge variant="count">{emptyCols.size}</Badge>
-                  </Button>
-                )}
+                <Button variant="ghost" size="sm" className="justify-between font-normal" disabled={emptyCols.size === 0} onClick={() => setHideEmpty((h) => !h)} title={emptyCols.size ? 'Columns that have no values' : 'This sheet has no empty columns'}>
+                  {hideEmpty ? 'Show empty columns' : 'Hide empty columns'}<Badge variant="count">{emptyCols.size}</Badge>
+                </Button>
                 <div className="my-1 h-px bg-border" />
                 <Button variant="ghost" size="sm" className="justify-between font-normal" onClick={() => setTagCol(!tagCol)} title="Show or hide the per-row Tags column (tags still work as filters above the table)">
                   {tagCol ? 'Hide Tags column' : 'Show Tags column'}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { readFeed, writeFeed } from './lib/xlsx.js'
 import { readMatrix } from './lib/matrix.js'
+import IcModal from './components/IcModal.jsx'
 import { autoGroupColumns, buildOutputs, isActive, seedMappings } from './lib/mapping.js'
 import DropZone from './components/DropZone.jsx'
 import MappingTable from './components/MappingTable.jsx'
@@ -47,6 +48,7 @@ export default function App() {
   const [theme, setTheme] = useState(() => document.documentElement.getAttribute('data-theme') || 'light')
   const [feed, setFeed] = useState(null)
   const [matrix, setMatrix] = useState(null)
+  const [icModal, setIcModal] = useState(null) // { file? } while the IC dialog is open
   const [mappings, setMappings] = useState({})
   const [groupColumns, setGroupColumns] = useState([])
   const [rowModes, setRowModes] = useState({})
@@ -389,15 +391,23 @@ export default function App() {
           <div className="side-body" hidden={!sideOpen}>
           <section>
             <h2><span className="step">1</span> Feed</h2>
-            <DropZone label="Feed template" hint=".xlsx — defines the columns & sheets of the output" accept=".xlsx" file={feed?.fileName}
+            <DropZone label="Feed template" hint=".xlsx — defines the columns & sheets of the output" accept=".xlsx" file={feed?.fileName} loadedLabel="Feed"
               meta={feed && `${feed.sheets.length} sheets · ${feed.sheets[0].columns.length} columns on “${feed.sheets[0].name}”`}
               onFile={load(readFeed, setFeed)} />
           </section>
           <section>
             <h2><span className="step">2</span> Matrix</h2>
-            <DropZone label="Matrix" hint=".csv — supplies the rows & content" accept=".csv,text/csv" file={matrix?.fileName}
-              meta={matrix && `${matrix.rows.length} rows · ${matrix.columns.length} columns${matrix.skipped ? ` · ${matrix.skipped} repeated header row skipped` : ''}`}
+            <DropZone label="Matrix" hint=".csv — supplies the rows & content" accept=".csv,text/csv" file={matrix?.fileName} loadedLabel="Matrix"
+              meta={matrix && `${matrix.rows.length} rows · ${matrix.columns.length - (matrix.ic?.columns.length ?? 0)} columns${matrix.skipped ? ` · ${matrix.skipped} repeated header row skipped` : ''}`}
               onFile={load(readMatrix, setMatrix)} />
+          </section>
+          <section>
+            <h2><span className="step">3</span> IC image</h2>
+            <DropZone label="IC image paths" hint=".csv / .xlsx — maps image names to their IC path" accept=".xlsx,.csv,text/csv" file={matrix?.ic?.fileName} loadedLabel="IC image"
+              disabled={!ready} openLabel="Remap"
+              meta={matrix?.ic && `${matrix.ic.table?.rows.length ?? '?'} names · ${matrix.ic.columns.length} image ${matrix.ic.columns.length === 1 ? 'column' : 'columns'} mapped`}
+              onFile={(f) => setIcModal({ file: f })} onOpen={() => setIcModal({})} />
+            {!ready && <p className="m-0 mt-1.5 text-xs text-muted-foreground">Load the feed and matrix first.</p>}
           </section>
           <ProjectList projects={projects} currentId={currentId} onSwitch={switchProject} onNew={() => createProject()}
             onRename={renameProject} onDuplicate={duplicateProject} onDelete={deleteProject}
@@ -537,6 +547,10 @@ export default function App() {
           )}
         </main>
       </div>
+      {icModal && ready && (
+        <IcModal feed={feed} matrix={matrix} mappings={mappings} initialFile={icModal.file} onClose={() => setIcModal(null)}
+          onApply={(m, mp, info) => { setMatrix(m); setMappings(mp); setIcModal(null); toast.success(`Mapped ${info.mapped} image ${info.mapped === 1 ? 'column' : 'columns'} to the IC image paths`) }} />
+      )}
       <HelpDialog open={help} onClose={() => setHelp(false)} />
       {localeModal && ready && (
         <LocaleModal feed={feed} matrix={matrix} mappings={mappings} groupColumns={groupColumns}

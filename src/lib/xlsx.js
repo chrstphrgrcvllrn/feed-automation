@@ -121,3 +121,35 @@ export async function writeFeed(feed, outputs) {
     compression: 'DEFLATE',
   })
 }
+
+/** Reads every sheet of any workbook as a plain grid of strings (no header convention): { sheets: [{ name, grid }] }. */
+export async function readGrids(file) {
+  const zip = await JSZip.loadAsync(await file.arrayBuffer())
+  const text = (p) => zip.file(p)?.async('string')
+  const wb = parse(await text('xl/workbook.xml'))
+  const rels = parse(await text('xl/_rels/workbook.xml.rels'))
+  const relTarget = {}
+  for (const r of rels.getElementsByTagName('Relationship')) relTarget[r.getAttribute('Id')] = r.getAttribute('Target')
+  const shared = readSharedStrings(await text('xl/sharedStrings.xml'))
+  const sheets = []
+  for (const s of wb.getElementsByTagNameNS(NS, 'sheet')) {
+    const target = relTarget[s.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id')]
+    const path = target.startsWith('/') ? target.slice(1) : `xl/${target}`
+    const doc = parse(await text(path))
+    const grid = []
+    let width = 0
+    for (const row of doc.getElementsByTagNameNS(NS, 'row')) {
+      const r = Number(row.getAttribute('r')) - 1
+      const cells = []
+      for (const c of row.getElementsByTagNameNS(NS, 'c')) {
+        const { col } = splitRef(c.getAttribute('r'))
+        cells[col] = cellText(c, shared).trim()
+        width = Math.max(width, col + 1)
+      }
+      grid[r] = cells
+    }
+    const dense = Array.from(grid, (r) => Array.from({ length: width }, (_, i) => r?.[i] ?? '')) // fills gaps between row numbers
+    sheets.push({ name: s.getAttribute('name'), grid: dense })
+  }
+  return { fileName: file.name, sheets }
+}
